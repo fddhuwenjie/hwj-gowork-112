@@ -93,15 +93,9 @@ func (s *QueryService) SectionRisk(ctx context.Context, lineID string) ([]Sectio
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
-	latestRound, err := repo.Inspections.LatestSealedRoundForLine(ctx, s.deps.DB, lineID)
-	if err != nil && !repo.IsNoRows(err) {
-		return nil, apperr.Internal(err)
-	}
-	latestRoundID := ""
-	if err == nil {
-		latestRoundID = latestRound.ID
-	}
-	anomalies, err := repo.Inspections.CountAnomaliesBySection(ctx, s.deps.DB, lineID, latestRoundID)
+	// 区段风险累计线路全部已封存轮次的有效异常：同一区段连续多轮确认异常应逐轮累加，
+	// 而非仅取最新轮次（否则分值与单轮时一致、风险列表仅显示一条异常）。
+	anomalies, err := repo.Inspections.CountAnomaliesBySection(ctx, s.deps.DB, lineID)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}

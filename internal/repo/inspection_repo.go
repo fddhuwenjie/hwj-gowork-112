@@ -162,16 +162,13 @@ func (InspectionRepo) AnomaliesForLine(ctx context.Context, q sqlite.Querier, li
 	return items, rows.Err()
 }
 
-// CountAnomaliesBySection 按区段统计指定巡检轮次的异常数量。
-func (InspectionRepo) CountAnomaliesBySection(ctx context.Context, q sqlite.Querier, lineID, roundID string) (map[string]int, error) {
-	query := `SELECT section_id, COUNT(1) FROM anomalies WHERE line_id=?`
-	args := []any{lineID}
-	if roundID != "" {
-		query += ` AND round_id=?`
-		args = append(args, roundID)
-	}
-	query += ` GROUP BY section_id`
-	rows, err := q.QueryContext(ctx, query, args...)
+// CountAnomaliesBySection 按区段累计线路全部已封存轮次的有效异常数量。
+// 异常仅在封存事务内写入且封存后不可再改，故线路全部异常记录均属有效，
+// 跨轮次累计计入区段风险（同一区段连续多轮确认异常应逐轮累加）。
+func (InspectionRepo) CountAnomaliesBySection(ctx context.Context, q sqlite.Querier, lineID string) (map[string]int, error) {
+	rows, err := q.QueryContext(ctx,
+		`SELECT section_id, COUNT(1) FROM anomalies WHERE line_id=? GROUP BY section_id`,
+		lineID)
 	if err != nil {
 		return nil, err
 	}
