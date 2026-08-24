@@ -65,13 +65,10 @@ func (WindowRepo) Get(ctx context.Context, q sqlite.Querier, id string) (domain.
 }
 
 // CheckOpenTransition 统一校验窗口是否允许进入运营中状态。
+// 仅 planned 允许开窗；cancelled 为自动取消后的终态，迟到开窗请求必须拒绝
+// 且不得改动其状态（参见 docs/state-machine.md 与窗口临期自动取消作业）。
 func (WindowRepo) CheckOpenTransition(id string, status domain.WindowStatus) error {
-	switch status {
-	case domain.WindowPlanned, domain.WindowCancelled:
-		return nil
-	default:
-		return domain.CheckWindowTransition(id, status, domain.WindowOpen)
-	}
+	return domain.CheckWindowTransition(id, status, domain.WindowOpen)
 }
 
 // UpdateStatus 以乐观锁推进窗口状态机，返回受影响行数。
