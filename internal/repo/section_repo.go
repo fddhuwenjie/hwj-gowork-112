@@ -44,9 +44,10 @@ func (SectionRepo) Get(ctx context.Context, q sqlite.Querier, id string) (domain
 }
 
 // ListByLine 按 seq 升序列出线路全部区段（快照冻结与巡检覆盖使用）。
+// 仅返回归属 lineID 的区段，绝不混入其它线路，以保证窗口快照的线路归属一致。
 func (SectionRepo) ListByLine(ctx context.Context, q sqlite.Querier, lineID string) ([]domain.Section, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT `+sectionColumns+` FROM sections ORDER BY seq`)
+		`SELECT `+sectionColumns+` FROM sections WHERE line_id=? ORDER BY seq`, lineID)
 	if err != nil {
 		return nil, err
 	}

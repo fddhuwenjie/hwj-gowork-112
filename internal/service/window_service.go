@@ -45,8 +45,9 @@ func (s *WindowService) PlanWindow(ctx context.Context, actor, lineID string, st
 	if len(sections) == 0 {
 		return nil, apperr.RuleViolation("线路尚未建立支架拓扑，不能制定运营计划")
 	}
-	topologyLineID := sections[len(sections)-1].LineID
-	stations, err := repo.Stations.ListByLine(ctx, s.deps.DB, topologyLineID)
+	// 窗口快照只冻结本线路拓扑与设备，直接以 lineID 查站点，
+	// 不得从区段列表反推线路号，以免混入其它线路的驱动站。
+	stations, err := repo.Stations.ListByLine(ctx, s.deps.DB, lineID)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
