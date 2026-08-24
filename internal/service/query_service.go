@@ -52,8 +52,10 @@ func (s *QueryService) WorseningLines(ctx context.Context, hours, minPoints int)
 		if len(obs) < minPoints {
 			continue
 		}
+		// RecentForLine 已按观测时间升序返回，此处再按 observed_at 防御性稳定排序，
+		// 确保补录到达顺序绝不颠倒趋势（不按到达序 seq 排列）。
 		sort.SliceStable(obs, func(i, j int) bool {
-			return obs[i].Seq < obs[j].Seq
+			return obs[i].ObservedAt.Before(obs[j].ObservedAt)
 		})
 		worsening := true
 		for i := 1; i < len(obs); i++ {

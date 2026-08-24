@@ -93,9 +93,11 @@ func (ObservationRepo) TimesInRange(ctx context.Context, q sqlite.Querier, lineI
 }
 
 // RecentForLine 查询线路近 since 以来的非迟到观测（按观测时间升序），供连续恶化分析使用。
+// 按 observed_at 而非到达序 seq 排序：允许的补录时限内后到但观测时间更早的数据，
+// 必须回到它在时间轴上的真实位置，补录到达顺序不得颠倒趋势。
 func (ObservationRepo) RecentForLine(ctx context.Context, q sqlite.Querier, lineID string, since time.Time) ([]domain.Observation, error) {
 	rows, err := q.QueryContext(ctx,
-		`SELECT `+obsColumns+` FROM observations WHERE line_id=? AND late=0 AND observed_at>=? ORDER BY seq`,
+		`SELECT `+obsColumns+` FROM observations WHERE line_id=? AND late=0 AND observed_at>=? ORDER BY observed_at, seq`,
 		lineID, fmtTime(since))
 	if err != nil {
 		return nil, err
