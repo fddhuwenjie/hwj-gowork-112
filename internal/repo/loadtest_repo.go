@@ -2,7 +2,6 @@ package repo
 
 import (
 	"context"
-	"database/sql"
 
 	"sudao/internal/domain"
 	"sudao/internal/store/sqlite"
@@ -10,11 +9,6 @@ import (
 
 // LoadTestRepo 为载荷试验仓储。
 type LoadTestRepo struct{}
-
-// RecordInitial 在后续业务关联处理前保存操作员提交的试验数据。
-func (r LoadTestRepo) RecordInitial(ctx context.Context, db *sql.DB, test domain.LoadTest) error {
-	return r.Insert(ctx, db, test)
-}
 
 const loadTestColumns = `id, line_id, work_order_id, load_pct, result, tested_at, created_at`
 

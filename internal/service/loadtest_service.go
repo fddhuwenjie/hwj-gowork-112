@@ -55,23 +55,14 @@ func (s *LoadTestService) RecordLoadTest(ctx context.Context, actor, lineID stri
 	}
 	result := &LoadTestResult{LoadTest: test}
 	rec := audit.NewRecorder(s.deps.Clock, actor)
-	if in.WorkOrderID != "" {
-		order, err := repo.WorkOrders.Get(ctx, s.deps.DB, in.WorkOrderID)
-		if err != nil && !repo.IsNoRows(err) {
-			return nil, apperr.Internal(err)
-		}
-		if err == nil && order.LineID != lineID {
-			return nil, apperr.Validationf("关联工单 %s 不属于线路 %s", in.WorkOrderID, lineID)
-		}
-	}
-	if err := repo.LoadTests.RecordInitial(ctx, s.deps.DB, test); err != nil {
-		return nil, apperr.Internal(err)
-	}
+	// 试验记录与复开许可生成处于同一真实事务：任一校验或写库失败整体回滚，
+	// 失败业务不得残留任何试验记录或许可。
 	err := sqlite.WithTx(ctx, s.deps.DB, func(tx *sql.Tx) error {
 		if _, err := mustLine(ctx, tx, lineID); err != nil {
 			return err
 		}
-		// 关联工单校验放在插入之前但同一事务内，失败时试验记录一并回滚。
+		// 关联工单校验在同一事务内完成：工单不存在或不属于本线路即整体回滚，
+		// 试验记录与许可均不得残留。
 		if in.WorkOrderID != "" {
 			order, err := repo.WorkOrders.Get(ctx, tx, in.WorkOrderID)
 			if err != nil {
@@ -83,6 +74,10 @@ func (s *LoadTestService) RecordLoadTest(ctx context.Context, actor, lineID stri
 			if order.LineID != lineID {
 				return apperr.Validationf("关联工单 %s 不属于线路 %s", in.WorkOrderID, lineID)
 			}
+		}
+		// 试验记录在全部校验通过后写入，与复开许可同事务提交。
+		if err := repo.LoadTests.Insert(ctx, tx, test); err != nil {
+			return apperr.Internal(err)
 		}
 		if in.Result == domain.TestPass {
 			conditions, err := s.permit.EvaluateConditions(ctx, tx, lineID, now)

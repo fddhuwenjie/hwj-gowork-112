@@ -63,6 +63,60 @@ func TestLoadTestRollbackOnInvalidOrder(t *testing.T) {
 	}
 }
 
+// TestLoadTestRollbackOnNonexistentOrder 校验关联工单不存在时的完整回滚。
+// 现场表现：值班员误填不存在的检修工单编号，接口提示关联无效后，
+// 失败操作仍残留试验记录。失败业务不应产生任何试验或许可。
+func TestLoadTestRollbackOnNonexistentOrder(t *testing.T) {
+	env := testutil.NewEnv(t)
+	ctx := env.Ctx()
+	line := env.NewLine("RW-R2B")
+
+	// 关联一个根本不存在的工单编号。
+	_, err := env.Svc.LoadTest.RecordLoadTest(ctx, "tester", line.ID, service.RecordLoadTestInput{
+		WorkOrderID: "wo_不存在", LoadPct: 100, Result: domain.TestPass,
+	})
+	assertCode(t, err, apperr.CodeValidation)
+
+	// 失败事务不得残留任何试验记录与许可。
+	tests, err := env.Svc.LoadTest.ListLoadTests(ctx, line.ID, "", 10)
+	env.Must(err)
+	if len(tests.Items) != 0 {
+		t.Fatalf("关联工单不存在失败后试验记录不应残留，实际 %d 条", len(tests.Items))
+	}
+	permits, err := env.Svc.Permit.ListPermits(ctx, line.ID, "", 10, "")
+	env.Must(err)
+	if len(permits.Items) != 0 {
+		t.Fatalf("关联工单不存在失败后许可不应残留，实际 %d 条", len(permits.Items))
+	}
+}
+
+// TestLoadTestAtomicOnPass 校验试验通过时试验记录与许可同事务生成：
+// 二者要么同时成功落库，要么同时不存在。
+func TestLoadTestAtomicOnPass(t *testing.T) {
+	env := testutil.NewEnv(t)
+	ctx := env.Ctx()
+	line := env.NewLine("RW-R2C")
+
+	lt, err := env.Svc.LoadTest.RecordLoadTest(ctx, "tester", line.ID, service.RecordLoadTestInput{
+		LoadPct: 100, Result: domain.TestPass,
+	})
+	env.Must(err)
+	if lt.Permit == nil || lt.Permit.Status != domain.PermitPending {
+		t.Fatalf("载荷试验通过应同事务生成待复核许可")
+	}
+	// 试验记录与许可同时落库。
+	tests, err := env.Svc.LoadTest.ListLoadTests(ctx, line.ID, "", 10)
+	env.Must(err)
+	if len(tests.Items) != 1 || tests.Items[0].ID != lt.LoadTest.ID {
+		t.Fatalf("试验通过应落库 1 条记录，实际 %v", tests.Items)
+	}
+	permits, err := env.Svc.Permit.ListPermits(ctx, line.ID, "", 10, "")
+	env.Must(err)
+	if len(permits.Items) != 1 || permits.Items[0].ID != lt.Permit.ID {
+		t.Fatalf("试验通过应同事务落库 1 条许可，实际 %v", permits.Items)
+	}
+}
+
 // TestOptimisticLock 校验状态变更乐观锁：
 // 携带过期版本号的更新被拒绝，最新版本号的更新成功。
 func TestOptimisticLock(t *testing.T) {
