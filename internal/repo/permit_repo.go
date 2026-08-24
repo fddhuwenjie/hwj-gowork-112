@@ -108,13 +108,17 @@ func (PermitRepo) LatestIssuedForLine(ctx context.Context, q sqlite.Querier, lin
 		lineID, string(domain.PermitIssued)))
 }
 
-// DecisionWatermarkForLine 返回线路复开决策水位线：最新已评估许可的条件评估时间。
-// 用于判定迟到气象数据；不存在返回 nil。
-func (PermitRepo) LatestIssuedDecisionWatermarkForLine(ctx context.Context, q sqlite.Querier, lineID string) (*time.Time, error) {
+// LatestDecisionWatermarkForLine 返回线路复开决策水位线：最新已形成复开结论
+// （待复核或已签发）许可的条件评估时间。用于判定迟到气象数据——任何观测时间
+// 不晚于该水位线、且在水印之后才补录到达的数据均视为迟到；不存在返回 nil。
+// 注意：待复核许可在生成时即由 EvaluateConditions 固化了 evaluated_at，
+// 已构成不可被迟到数据推翻的复开结论，故须与已签发许可一并计入水位线。
+func (PermitRepo) LatestDecisionWatermarkForLine(ctx context.Context, q sqlite.Querier, lineID string) (*time.Time, error) {
 	var s sql.NullString
 	err := q.QueryRowContext(ctx,
-		`SELECT MAX(json_extract(conditions, '$.evaluated_at')) FROM permits WHERE line_id=? AND status=?`,
-		lineID, string(domain.PermitIssued)).Scan(&s)
+		`SELECT MAX(json_extract(conditions, '$.evaluated_at')) FROM permits
+		 WHERE line_id=? AND status IN (?, ?)`,
+		lineID, string(domain.PermitPending), string(domain.PermitIssued)).Scan(&s)
 	if err != nil {
 		return nil, err
 	}

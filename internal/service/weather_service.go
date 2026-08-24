@@ -45,7 +45,7 @@ func (s *WeatherService) RecordObservation(ctx context.Context, actor, lineID st
 	if in.VisibilityM <= 0 {
 		return nil, apperr.Validation("能见度必须大于 0")
 	}
-	watermark, err := repo.Permits.LatestIssuedDecisionWatermarkForLine(ctx, s.deps.DB, lineID)
+	watermark, err := repo.Permits.LatestDecisionWatermarkForLine(ctx, s.deps.DB, lineID)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}

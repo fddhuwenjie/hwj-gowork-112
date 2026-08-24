@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"sudao/internal/domain"
+	"sudao/internal/repo"
 	"sudao/internal/service"
 	"sudao/internal/testutil"
 )
@@ -142,5 +143,58 @@ func TestLateObservationDoesNotChangeIssuedPermit(t *testing.T) {
 	}
 	if !fresh.Conditions.AllMet() || !fresh.Conditions.EvaluatedAt.Equal(issued.Conditions.EvaluatedAt) {
 		t.Fatalf("迟到数据不得改变已固化的复开条件快照")
+	}
+}
+
+// TestLateObservationBackfilledBeforePendingPermit 复开决策水位线须覆盖待复核结论：
+// 许可处于待复核（pending）时即已固化 evaluated_at，构成不可被推翻的复开结论。
+// 此时补录一条观测时间早于评估时刻、且接收时间晚于评估时刻的旧读数，
+// 即便接收-观测间隔未超过迟到阈值，也应被标记为迟到，
+// 不流入连续恶化等实时数据通路。
+func TestLateObservationBackfilledBeforePendingPermit(t *testing.T) {
+	env := testutil.NewEnv(t)
+	ctx := env.Ctx()
+	line := env.NewLine("RW-B4")
+	env.AddSections(line.ID, 2)
+	env.AddStations(line.ID)
+	env.EnableRule(line.ID)
+	env.RecordObs(line.ID)
+
+	// 仅做载荷试验即生成待复核许可（尚未签发，无 issued 许可存在）。
+	lt, err := env.Svc.LoadTest.RecordLoadTest(ctx, "tester", line.ID, service.RecordLoadTestInput{
+		LoadPct: 100, Result: domain.TestPass,
+	})
+	env.Must(err)
+	if lt.Permit == nil || lt.Permit.Status != domain.PermitPending {
+		t.Fatalf("载荷试验通过应同事务生成待复核许可")
+	}
+	evaluatedAt := lt.Permit.Conditions.EvaluatedAt
+
+	// 推进时间但仍在校验窗口内，随后补录旧读数：观测时间早于评估时刻 10 分钟，
+	// 接收时间晚于评估时刻 1 分钟；接收-观测间隔仅 11 分钟，远低于 30 分钟阈值，
+	// 故只能由"决策水位线"这条规则判定为迟到。
+	env.Clock.Add(time.Minute)
+	late, err := env.Svc.Weather.RecordObservation(ctx, "sensor", line.ID, service.RecordObservationInput{
+		ObservedAt: evaluatedAt.Add(-10 * time.Minute), WindMs: 30, VisibilityM: 100, SnowfallCm: 40, TempC: -8,
+	})
+	env.Must(err)
+	if !late.Late {
+		t.Fatalf("待复核结论形成后补录的早于评估时刻的旧读数应标记为迟到")
+	}
+
+	// 迟到数据不得进入连续恶化统计：该停运级读数不应出现在近窗非迟到序列中。
+	recent, err := repo.Observations.RecentForLine(ctx, env.Deps.DB, line.ID, evaluatedAt.Add(-time.Hour))
+	env.Must(err)
+	for _, o := range recent {
+		if o.ID == late.ID {
+			t.Fatalf("迟到观测不得进入连续恶化统计的实时数据序列")
+		}
+	}
+
+	// 待复核许可结论与条件快照保持不变（迟到数据不得改变已固化结论）。
+	fresh, err := env.Svc.Permit.GetPermit(ctx, lt.Permit.ID)
+	env.Must(err)
+	if fresh.Status != domain.PermitPending || !fresh.Conditions.EvaluatedAt.Equal(evaluatedAt) {
+		t.Fatalf("迟到数据不得改变待复核许可的结论与条件快照")
 	}
 }
