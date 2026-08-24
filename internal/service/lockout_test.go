@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"sudao/internal/apperr"
+	"sudao/internal/repo"
 	"sudao/internal/service"
 	"sudao/internal/testutil"
 )
@@ -105,6 +106,64 @@ func TestActiveLockoutBlocksOpen(t *testing.T) {
 	}
 	if _, err := env.Svc.Window.OpenWindow(ctx, "dispatcher", win.ID, win.Version); err != nil {
 		t.Fatalf("封锁解除后应可开窗: %v", err)
+	}
+}
+
+// TestReleaseLockoutRepeatedReleaseRejected 校验重复解除封锁返回状态冲突，
+// 保留原有解除时刻，且不产生重复审计记录。
+// 复现现场问题：网络重试让同一解除请求再次到达时，旧实现把已解除封锁当成成功，
+// 使值班人员误以为重复操作仍然有效。
+func TestReleaseLockoutRepeatedReleaseRejected(t *testing.T) {
+	env := testutil.NewEnv(t)
+	ctx := env.Ctx()
+	line := env.NewLine("RW-RL1")
+	env.AddSections(line.ID, 1)
+	env.AddStations(line.ID)
+	env.EnableRule(line.ID)
+	env.RecordObs(line.ID)
+
+	issue, err := env.Svc.Shutdown.IssueCommand(ctx, "dispatcher", line.ID, "key-rr", "大风")
+	env.Must(err)
+
+	// 首次解除成功，记录解除时刻。
+	first, err := env.Svc.Shutdown.ReleaseLockout(ctx, "dispatcher", issue.Lockout.ID)
+	env.Must(err)
+	if first.Active || first.ReleasedAt == nil {
+		t.Fatalf("首次解除后封锁应处于已解除状态，实际 active=%v released_at=%v", first.Active, first.ReleasedAt)
+	}
+	firstReleasedAt := *first.ReleasedAt
+
+	// 网络重试：同一解除请求再次到达，应明确提示状态冲突，而非再次成功。
+	_, err = env.Svc.Shutdown.ReleaseLockout(ctx, "dispatcher", issue.Lockout.ID)
+	assertCode(t, err, apperr.CodeStateConflict)
+
+	// 原有解除时刻必须保留，不被重复请求覆盖。
+	if _, err := env.Svc.Shutdown.ReleaseLockout(ctx, "dispatcher", issue.Lockout.ID); err == nil {
+		t.Fatalf("第三次解除仍应冲突")
+	}
+	current, err := env.Svc.Shutdown.ListLockouts(ctx, line.ID, "", 10)
+	env.Must(err)
+	if len(current.Items) != 1 {
+		t.Fatalf("封锁记录应唯一，实际 %d 条", len(current.Items))
+	}
+	if current.Items[0].Active {
+		t.Fatalf("封锁应保持已解除状态")
+	}
+	if current.Items[0].ReleasedAt == nil || !current.Items[0].ReleasedAt.Equal(firstReleasedAt) {
+		t.Fatalf("原有解除时刻应保留，首次 %v，当前 %v", firstReleasedAt, current.Items[0].ReleasedAt)
+	}
+
+	// 审计仅记录首次解除，重复解除不追加 release 事件。
+	audits, err := repo.Audits.List(ctx, env.Deps.DB, "lockout", issue.Lockout.ID, "", 100)
+	env.Must(err)
+	releases := 0
+	for _, e := range audits.Items {
+		if e.Action == "release" {
+			releases++
+		}
+	}
+	if releases != 1 {
+		t.Fatalf("重复解除不应追加审计记录，期望 1 条 release，实际 %d 条", releases)
 	}
 }
 

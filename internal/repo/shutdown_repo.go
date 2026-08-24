@@ -110,11 +110,14 @@ func (ShutdownRepo) GetLockout(ctx context.Context, q sqlite.Querier, id string)
 	return l, err
 }
 
-// ReleaseLockout 解除封锁，返回受影响行数（重复解除返回 0）。
+// ReleaseLockout 解除封锁：仅当当前 active=1 时落库置位为已解除，
+// 返回受影响行数。重复解除因 active 已为 0 而不匹配任何行，返回 0。
+// 加 active=1 谓词是为了让受影响行数成为可靠的“是否本次真正解除”信号——
+// modernc.org/sqlite 对仅写回原值的 UPDATE 仍计 1 行受影响，
+// 单纯依赖该计数无法区分重复解除。
 func (ShutdownRepo) ReleaseLockout(ctx context.Context, q sqlite.Querier, id string, now time.Time) (int64, error) {
 	res, err := q.ExecContext(ctx,
-		`UPDATE lockouts SET active=0, released_at=CASE WHEN active=1 THEN ? ELSE released_at END
-		 WHERE id=?`,
+		`UPDATE lockouts SET active=0, released_at=? WHERE id=? AND active=1`,
 		fmtTime(now), id)
 	if err != nil {
 		return 0, err

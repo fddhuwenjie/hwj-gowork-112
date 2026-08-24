@@ -135,6 +135,9 @@ func (s *ShutdownService) replayResult(ctx context.Context, cmd domain.ShutdownC
 }
 
 // ReleaseLockout 解除停运封锁。
+// 封锁为一次性终态转换：active=true → 已解除，解除后即不可再解除。
+// 网络重试导致同一解除请求再次到达时，明确返回 STATE_CONFLICT 并保留原有解除记录，
+// 避免值班人员误以为重复操作仍然有效。
 func (s *ShutdownService) ReleaseLockout(ctx context.Context, actor, lockoutID string) (*domain.Lockout, error) {
 	lockout, err := repo.Shutdowns.GetLockout(ctx, s.deps.DB, lockoutID)
 	if err != nil {
@@ -143,8 +146,13 @@ func (s *ShutdownService) ReleaseLockout(ctx context.Context, actor, lockoutID s
 		}
 		return nil, apperr.Internal(err)
 	}
-	if !lockout.Active && lockout.ReleasedAt == nil {
-		return nil, apperr.StateConflict("封锁已解除，禁止重复解除")
+	if !lockout.Active {
+		// 封锁已解除（active=false 即终态），重复解除视为状态冲突，
+		// 携带原有解除时刻供客户端核对，保留首次解除记录不变。
+		conflict := apperr.StateConflict("封锁已解除，禁止重复解除").
+			With("lockout_id", lockout.ID).
+			With("released_at", fmtReleasedAt(lockout.ReleasedAt))
+		return nil, conflict
 	}
 	now := s.deps.Clock.Now()
 	n, err := repo.Shutdowns.ReleaseLockout(ctx, s.deps.DB, lockoutID, now)
@@ -152,9 +160,15 @@ func (s *ShutdownService) ReleaseLockout(ctx context.Context, actor, lockoutID s
 		return nil, apperr.Internal(err)
 	}
 	if n == 0 {
-		// 重放已解除的封锁时保留首次结果，避免客户端因超时重复提交而误报失败。
-		lockout.Active = false
-		lockout.ReleasedAt = &now
+		// 并发解除：读取后另一请求已先解除。按已解除终态冲突处理，不覆盖既有记录。
+		updated, gerr := repo.Shutdowns.GetLockout(ctx, s.deps.DB, lockoutID)
+		if gerr != nil {
+			return nil, apperr.Internal(gerr)
+		}
+		conflict := apperr.StateConflict("封锁已解除，禁止重复解除").
+			With("lockout_id", updated.ID).
+			With("released_at", fmtReleasedAt(updated.ReleasedAt))
+		return nil, conflict
 	}
 	rec := audit.NewRecorder(s.deps.Clock, actor)
 	if err := rec.Record(ctx, s.deps.DB, "lockout", lockoutID, "release", nil); err != nil {
@@ -165,6 +179,15 @@ func (s *ShutdownService) ReleaseLockout(ctx context.Context, actor, lockoutID s
 		return nil, apperr.Internal(err)
 	}
 	return &updated, nil
+}
+
+// fmtReleasedAt 将解除时刻格式化为 RFC3339Nano 文本，供错误细节回传客户端核对；
+// nil（理论上不应出现于已解除封锁）时返回空串。
+func fmtReleasedAt(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // ListCommands 稳定分页查询线路停运命令。

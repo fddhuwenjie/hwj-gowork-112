@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"sudao/internal/apperr"
 	"sudao/internal/httpapi"
 	"sudao/internal/jobs"
 	"sudao/internal/logx"
@@ -184,5 +185,57 @@ func TestHTTPIdempotencyKey(t *testing.T) {
 		map[string]any{"idempotency_key": "cmd-key-1", "reason": "暴雪"}, headers)
 	if status3 != http.StatusConflict {
 		t.Fatalf("不同请求体复用幂等键应返回 409，实际 %d %v", status3, body3)
+	}
+}
+
+// TestHTTPLockoutReleaseRepeatConflict 校验解除封锁的重复请求返回状态冲突，
+// 并在错误细节中回传原有解除时刻，避免值班人员误以为重复操作仍然有效。
+// 复现现场问题：索道停运后解除封锁时网络重试让同一解除请求再次到达，
+// 旧实现把已解除的封锁当成成功再次返回 200。
+func TestHTTPLockoutReleaseRepeatConflict(t *testing.T) {
+	env := testutil.NewEnv(t)
+	srv := newHTTPServer(t, env)
+	base := srv.URL + "/api/v1"
+	_, line, _ := doJSON(t, http.MethodPost, base+"/lines", map[string]any{
+		"code": "RW-RL2", "name": "重试索道", "region": "测试山区",
+	}, map[string]string{"X-Actor": "dispatcher"})
+	lineID := line["id"].(string)
+
+	// 下达停运命令建立封锁。
+	_, issue, _ := doJSON(t, http.MethodPost, base+"/lines/"+lineID+"/shutdown-commands",
+		map[string]any{"idempotency_key": "cmd-rel", "reason": "大风"}, nil)
+	lockoutID := issue["lockout"].(map[string]any)["id"].(string)
+
+	// 首次解除成功。
+	status, body, _ := doJSON(t, http.MethodPost, base+"/lockouts/"+lockoutID+"/release", nil,
+		map[string]string{"X-Actor": "dispatcher"})
+	if status != http.StatusOK {
+		t.Fatalf("首次解除应返回 200，实际 %d %v", status, body)
+	}
+	releasedAt := body["released_at"]
+	if releasedAt == nil || releasedAt == "" {
+		t.Fatalf("首次解除应回传解除时刻，实际 %v", releasedAt)
+	}
+
+	// 网络重试：同一解除请求再次到达，应返回 409 状态冲突，而非再次 200。
+	status2, body2, _ := doJSON(t, http.MethodPost, base+"/lockouts/"+lockoutID+"/release", nil,
+		map[string]string{"X-Actor": "dispatcher"})
+	if status2 != http.StatusConflict {
+		t.Fatalf("重复解除应返回 409 状态冲突，实际 %d %v", status2, body2)
+	}
+	errObj, ok := body2["error"].(map[string]any)
+	if !ok || errObj["code"] != apperr.CodeStateConflict || errObj["message"] == "" {
+		t.Fatalf("重复解除应回传 STATE_CONFLICT 错误，实际 %v", body2)
+	}
+	// 错误细节应回传原有解除时刻，便于值班人员核对。
+	if errObj["details"] == nil {
+		t.Fatalf("错误应携带 details 供核对，实际 %v", body2)
+	}
+	details := errObj["details"].(map[string]any)
+	if details["lockout_id"] != lockoutID {
+		t.Fatalf("错误细节应回传封锁 id，实际 %v", details)
+	}
+	if details["released_at"] != releasedAt {
+		t.Fatalf("错误细节应回传原有解除时刻 %v，实际 %v", releasedAt, details["released_at"])
 	}
 }

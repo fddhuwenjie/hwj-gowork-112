@@ -82,7 +82,7 @@
 | POST | /api/v1/lines/{id}/shutdown-commands | 下达命令 `{idempotency_key,reason}`（事务：命令+封锁+异常关窗+隔离工单） |
 | GET | /api/v1/lines/{id}/shutdown-commands | 分页列表 |
 | GET | /api/v1/lines/{id}/lockouts | 分页列表 |
-| POST | /api/v1/lockouts/{id}/release | 解除封锁 |
+| POST | /api/v1/lockouts/{id}/release | 解除封锁；重复解除返回 `STATE_CONFLICT`（409）并在 details 回传原 `released_at` |
 
 ### 检修工单 / 巡检 / 载荷试验 / 救援
 | 方法 | 路径 | 说明 |
