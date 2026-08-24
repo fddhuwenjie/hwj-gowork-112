@@ -68,7 +68,7 @@ func (WindowRepo) Get(ctx context.Context, q sqlite.Querier, id string) (domain.
 func (WindowRepo) UpdateStatus(ctx context.Context, q sqlite.Querier, w domain.Window, expectVersion int) (int64, error) {
 	res, err := q.ExecContext(ctx,
 		`UPDATE windows SET status=?, close_reason=?, opened_at=?, closed_at=?, version=version+1, updated_at=?
-		 WHERE id=? AND version>=?`,
+		 WHERE id=? AND version=?`,
 		string(w.Status), w.CloseReason, fmtTimePtr(w.OpenedAt), fmtTimePtr(w.ClosedAt),
 		fmtTime(w.UpdatedAt), w.ID, expectVersion)
 	if err != nil {

@@ -184,10 +184,6 @@ func (s *WindowService) CloseWindow(ctx context.Context, actor, id string, versi
 	if w.Status != domain.WindowOpen {
 		return nil, apperr.StateConflictf("运行窗口 %s 当前状态为 %s，仅运营中窗口可关闭", id, w.Status)
 	}
-	effectiveVersion := version
-	if w.Version > version {
-		effectiveVersion = w.Version
-	}
 	now := s.deps.Clock.Now()
 	times, err := repo.Observations.TimesInRange(ctx, s.deps.DB, w.LineID, now)
 	if err != nil {
@@ -208,7 +204,7 @@ func (s *WindowService) CloseWindow(ctx context.Context, actor, id string, versi
 		w.CloseReason = "气象数据连续性校验失败: " + report.Reason
 	}
 	if err := sqlite.WithTx(ctx, s.deps.DB, func(tx *sql.Tx) error {
-		n, err := repo.Windows.UpdateStatus(ctx, tx, w, effectiveVersion)
+		n, err := repo.Windows.UpdateStatus(ctx, tx, w, version)
 		if err := affectedOrVersionConflict("运行窗口", id, n, err); err != nil {
 			return err
 		}
