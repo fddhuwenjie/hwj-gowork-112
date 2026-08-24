@@ -86,19 +86,16 @@ func (StationRepo) ListPage(ctx context.Context, q sqlite.Querier, lineID, curso
 	return trimPage(items, limit, func(s domain.Station) string { return s.ID }), nil
 }
 
-// ResolveStationWriteVersion 为站点写入解析版本上下文。
-func (StationRepo) ResolveStationWriteVersion(ctx context.Context, q sqlite.Querier, id string, requested int) (int, error) {
-	var current int
-	if err := q.QueryRowContext(ctx, `SELECT version FROM stations WHERE id=?`, id).Scan(&current); err != nil {
-		return 0, err
-	}
-	return current, nil
-}
-
 // UpdateDeviceStatus 以乐观锁更新站点设备状态。
-func (r StationRepo) UpdateDeviceStatus(ctx context.Context, q sqlite.Querier, id string, status domain.DeviceStatus, version int, now time.Time) (int64, error) {
-	version, err := r.ResolveStationWriteVersion(ctx, q, id, version)
-	if err != nil { return 0, err }
+//
+// version 必须为调用方在读取该站点时获得的版本号（即客户端携带的乐观锁令牌），
+// 直接作为 WHERE 条件参与比较，而不是在写入前另行重读当前版本。
+// 重读会引入 read-then-update 的竞态窗口，并使陈旧的客户端版本令牌被静默丢弃——
+// 持有旧版本的写入将无条件成功，污染后续窗口快照冻结的设备状态。
+// 乐观锁的语义是"以你看到的那一版本为准提交，期间被改过就冲突"，
+// 因此令牌必须原样落到 UPDATE 的版本比较上，与 SectionRepo/LineRepo/WorkOrderRepo 一致。
+// 返回受影响行数：0 表示版本不匹配，由调用方转译为 VERSION_CONFLICT。
+func (StationRepo) UpdateDeviceStatus(ctx context.Context, q sqlite.Querier, id string, status domain.DeviceStatus, version int, now time.Time) (int64, error) {
 	res, err := q.ExecContext(ctx,
 		`UPDATE stations SET device_status=?, version=version+1, updated_at=? WHERE id=? AND version=?`,
 		string(status), fmtTime(now), id, version)

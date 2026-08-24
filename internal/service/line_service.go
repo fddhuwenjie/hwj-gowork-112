@@ -259,15 +259,20 @@ func (s *LineService) UpdateStationDevice(ctx context.Context, actor, id string,
 	default:
 		return nil, apperr.Validationf("非法设备状态: %s", status)
 	}
-	current, err := repo.Stations.Get(ctx, s.deps.DB, id)
-	if err != nil {
+	// 先确认站点存在，避免用陈旧版本号写入不存在的 id 时被误报为
+	// VERSION_CONFLICT（应为 NOT_FOUND）。乐观锁令牌来自调用方携带的 version，
+	// 不从这次预读取值——否则会丢弃客户端版本号，使陈旧写入不再冲突。
+	// 先确认站点存在，避免用陈旧版本号写入不存在的 id 时被误报为
+	// VERSION_CONFLICT（应为 NOT_FOUND）。乐观锁令牌来自调用方携带的 version，
+	// 不从这次预读取值——否则会丢弃客户端版本号，使陈旧写入不再冲突。
+	if _, err := repo.Stations.Get(ctx, s.deps.DB, id); err != nil {
 		if repo.IsNoRows(err) {
 			return nil, apperr.NotFoundf("站点 %s 不存在", id)
 		}
 		return nil, apperr.Internal(err)
 	}
 	now := s.deps.Clock.Now()
-	n, err := repo.Stations.UpdateDeviceStatus(ctx, s.deps.DB, id, status, current.Version, now)
+	n, err := repo.Stations.UpdateDeviceStatus(ctx, s.deps.DB, id, status, version, now)
 	if err := affectedOrVersionConflict("站点", id, n, err); err != nil {
 		return nil, err
 	}
